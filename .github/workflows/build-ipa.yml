@@ -1,0 +1,62 @@
+name: Unsigned iPhone IPA
+"on":
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc --version
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen --version
+      - name: Test core logic and JSON contracts
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 6 -parse-as-library Sources/Core/*.swift \
+            Sources/Network/AstraAPIClient.swift Tests/CoreTests.swift -o build/CoreTests
+          build/CoreTests
+      - name: Generate project and build for iPhone
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          xcodebuild -project AstraSpyToy.xcodeproj -scheme AstraSpyToy \
+            -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package and verify
+        run: |
+          set -euo pipefail
+          cd build
+          app="DerivedData/Build/Products/Release-iphoneos/AstraSpyToy.app"
+          test -x "$app/AstraSpyToy"
+          plutil -lint "$app/Info.plist"
+          for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSMotionUsageDescription; do
+            plutil -extract "$key" raw -o - "$app/Info.plist"
+          done
+          if codesign --verify "$app" 2>/dev/null; then
+            echo "Unexpected signed app"
+            exit 1
+          fi
+          mkdir -p Payload
+          ditto "$app" Payload/AstraSpyToy.app
+          /usr/bin/zip -qry AstraSpyToy.ipa Payload
+          unzip -tq AstraSpyToy.ipa
+          unzip -Z1 AstraSpyToy.ipa | grep -Fx 'Payload/AstraSpyToy.app/AstraSpyToy'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AstraSpyToy-unsigned
+          path: build/AstraSpyToy.ipa
+          if-no-files-found: error
+          compression-level: 0
